@@ -1,0 +1,86 @@
+========================================================================
+UNDER THE HOOD — IT Discovery Live (Faculty & Hosting Package)
+========================================================================
+
+WHAT IS IN THIS PACKAGE
+-----------------------
+1. index.html
+   A complete, zero-build, single-file interactive web application.
+   - Students see ONLY the Student View (no links/buttons to Host or Projector).
+   - Host Remote (?role=host) and Projector Screen (?role=stage) are PIN-locked.
+   - Includes all 5 tactile IT mini-games (IoT, UI/UX, Cloud, Cybersecurity, AI),
+     X-Ray Blueprint lock screens, live leaderboard, QR lobby, and speaker notes.
+
+2. HOSTING_INSTRUCTIONS.txt (this file)
+
+------------------------------------------------------------------------
+PART 1: INSTANT LOCAL DEMO FOR FACULTY (ZERO INSTALL)
+------------------------------------------------------------------------
+To preview everything immediately on a single laptop:
+1. Unzip this folder.
+2. Open `index.html` in Chrome or Edge (or run `python3 -m http.server 8000`
+   inside the folder and open `http://localhost:8000`).
+3. Open 3 tabs side-by-side:
+   - Student View:   index.html
+   - Projector View: index.html?role=stage   (Demo PIN: 2026)
+   - Host Remote:    index.html?role=host    (Demo PIN: 2026)
+4. In the Host Remote tab, click "SIMULATE 6 TEAMS", select S1..S5, and
+   toggle "LOCK PHONES & SHOW X-RAY SLIDE" to watch all tabs sync live.
+
+------------------------------------------------------------------------
+PART 2: LIVE AUDITORIUM HOSTING (100+ STUDENT PHONES)
+------------------------------------------------------------------------
+Local browser storage only syncs tabs on the same laptop. For live
+student phones on hall Wi-Fi or mobile data, connect free Firebase +
+Netlify Drop in 5 minutes:
+
+STEP A — Set Up Free Firebase (3 minutes)
+1. Go to https://console.firebase.google.com -> Add project (disable Analytics).
+2. Left menu -> Build -> Authentication -> Get started -> Sign-in method ->
+   Enable "Anonymous" -> Save.
+3. Left menu -> Build -> Firestore Database -> Create database ->
+   Start in Production Mode -> Select region `asia-south1` (Mumbai).
+4. Open the Firestore "Rules" tab, paste the rules below (change "2026" to
+   your own secret 6-digit PIN), and click Publish:
+
+   rules_version = '2';
+   service cloud.firestore {
+     match /databases/{database}/documents {
+       match /artifacts/{appId}/public/data/room/{docId} {
+         allow read: if request.auth != null;
+         allow write: if request.auth != null
+                      && request.resource.data.hostPin == "2026";
+       }
+       match /artifacts/{appId}/public/data/teams/{teamId} {
+         allow read: if request.auth != null;
+         allow create, update: if request.auth != null
+                               && (request.auth.uid == teamId
+                                   || request.resource.data.hostPin == "2026");
+         allow delete: if request.auth != null;
+       }
+     }
+   }
+
+5. Click Project Settings (Gear icon) -> Your apps -> Web (</>) ->
+   Register app -> Copy the `firebaseConfig` object.
+
+STEP B — Paste Config into index.html (30 seconds)
+1. Open `index.html` in any text editor (Notepad / VS Code).
+2. Near line 60, replace `const FIREBASE_CONFIG = null;` with your copied
+   `const FIREBASE_CONFIG = { apiKey: "...", ... };` and save.
+
+STEP C — Host Live on Netlify Drop or Vercel (60 seconds)
+Option 1 (Easiest — Zero CLI):
+1. Go to https://app.netlify.com/drop
+2. Drag and drop the folder containing `index.html` onto the page.
+3. Netlify instantly gives you a live HTTPS URL (e.g. https://your-app.netlify.app).
+
+Option 2 (Vercel CLI):
+1. Run `npx vercel --prod` inside this folder.
+
+------------------------------------------------------------------------
+PART 3: AUDITORIUM DAY LINKS
+------------------------------------------------------------------------
+- Students (QR Code):  https://your-site.netlify.app/
+- Projector Laptop:    https://your-site.netlify.app/?role=stage  (Enter PIN, press F11)
+- Your Phone Remote:   https://your-site.netlify.app/?role=host   (Enter PIN)

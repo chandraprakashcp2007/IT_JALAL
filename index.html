@@ -1,0 +1,1635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>UNDER THE HOOD — IT Discovery Live</title>
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- React 18 & Babel Standalone -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Firebase v10 Compat SDK (Used automatically when FIREBASE_CONFIG is filled) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      background-color: #060913;
+      color: #f8fafc;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow-x: hidden;
+      user-select: none;
+    }
+    .blueprint-grid {
+      background-image:
+        linear-gradient(to right, rgba(56, 189, 248, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(56, 189, 248, 0.06) 1px, transparent 1px);
+      background-size: 32px 32px;
+    }
+    .glass-card {
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: rgba(30, 41, 59, 0.9);
+      border-radius: 999px;
+      height: 14px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #38bdf8;
+      border: 3px solid #0f172a;
+      cursor: pointer;
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.7);
+    }
+    @keyframes spinSlow {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 0.65; }
+      50% { opacity: 1; }
+    }
+  </style>
+</head>
+<body class="blueprint-grid min-h-screen">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useMemo, useCallback } = React;
+
+    // =========================================================================
+    // CONFIGURATION — EDIT BEFORE LIVE AUDITORIUM HOSTING
+    // =========================================================================
+    // 1. Leave FIREBASE_CONFIG as `null` for instant local / offline demo mode.
+    // 2. For live multi-phone auditorium sessions, paste your Firebase Web Config
+    //    object below (from Firebase Console -> Project Settings -> Web App).
+    const FIREBASE_CONFIG = null;
+    /* Example:
+    const FIREBASE_CONFIG = {
+      apiKey: "AIzaSy...",
+      authDomain: "your-project.firebaseapp.com",
+      projectId: "your-project",
+      storageBucket: "your-project.appspot.com",
+      messagingSenderId: "123456789",
+      appId: "1:123456789:web:abcdef"
+    };
+    */
+
+    const APP_ID = "under-the-hood-live-v2";
+    // Default PIN for local testing. In live Firebase mode, match this PIN in
+    // your Firestore Security Rules (see HOSTING_INSTRUCTIONS.txt).
+    const DEFAULT_LOCAL_PIN = "2026";
+
+    // =========================================================================
+    // FIREBASE INITIALIZATION (Safe Fallback to Local Sync)
+    // =========================================================================
+    let fbApp = null;
+    let fbAuth = null;
+    let fbDb = null;
+    if (FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && window.firebase) {
+      try {
+        fbApp = firebase.apps.length ? firebase.app() : firebase.initializeApp(FIREBASE_CONFIG);
+        fbAuth = firebase.auth();
+        fbDb = firebase.firestore();
+      } catch (err) {
+        console.warn("Firebase init skipped, using local mode:", err);
+      }
+    }
+
+    // =========================================================================
+    // SYNTHESIZED WEB AUDIO SFX (Zero External Audio Files)
+    // =========================================================================
+    const sfx = (() => {
+      let ctx = null;
+      const getCtx = () => {
+        if (!ctx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) ctx = new AC();
+        }
+        if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+        return ctx;
+      };
+      const tone = (freq, dur = 0.08, type = "sine", vol = 0.08) => {
+        try {
+          const c = getCtx();
+          if (!c) return;
+          const o = c.createOscillator();
+          const g = c.createGain();
+          o.type = type;
+          o.frequency.setValueAtTime(freq, c.currentTime);
+          g.gain.setValueAtTime(vol, c.currentTime);
+          g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + dur);
+          o.connect(g);
+          g.connect(c.destination);
+          o.start();
+          o.stop(c.currentTime + dur);
+        } catch {}
+      };
+      return {
+        click: () => tone(620, 0.05, "triangle", 0.06),
+        snap: () => tone(880, 0.07, "sine", 0.08),
+        warn: () => tone(210, 0.14, "sawtooth", 0.07),
+        win: () => {
+          tone(523.25, 0.1, "triangle", 0.08);
+          setTimeout(() => tone(659.25, 0.1, "triangle", 0.08), 90);
+          setTimeout(() => tone(783.99, 0.18, "triangle", 0.1), 180);
+        },
+        lock: () => {
+          tone(330, 0.09, "square", 0.05);
+          setTimeout(() => tone(240, 0.14, "square", 0.05), 80);
+        },
+      };
+    })();
+
+    // =========================================================================
+    // STAGE METADATA & X-RAY BLUEPRINTS
+    // =========================================================================
+    const STAGES = [
+      {
+        num: 1,
+        code: "IOT-01",
+        title: "THERMAL CORE",
+        dept: "IoT & Embedded Systems",
+        accent: "#22d3ee",
+        badgeClass: "text-cyan-300 border-cyan-500/40 bg-cyan-500/10",
+        shortTask: "Slide the cooling throttle to keep the reactor inside the GREEN zone for 6 seconds.",
+        diagramNodes: ["TEMP SENSOR", "MICROCONTROLLER", "COOLING FAN"],
+        xrayHeadline: "You Just Acted Like a Microcontroller!",
+        xrayBullets: [
+          "Real-world sensors read heat, motion, or light every millisecond.",
+          "A tiny chip (like Arduino or ESP32) checks if values cross a safe limit.",
+          "It automatically triggers motors, fans, or alerts — zero human tapping needed.",
+        ],
+        speakerCue:
+          "Ask the room: 'Who felt their finger working hard to keep the needle in green?' Explain that in IoT & Embedded Systems, a ₹200 chip reads the sensor and runs that feedback loop 1,000 times a second in smart ACs, cars, and robotics.",
+      },
+      {
+        num: 2,
+        code: "UIX-02",
+        title: "SHIP THE APP",
+        dept: "UI/UX & Frontend Engineering",
+        accent: "#f472b6",
+        badgeClass: "text-pink-300 border-pink-500/40 bg-pink-500/10",
+        shortTask: "Place all 3 broken UI blocks into the phone layout and boost contrast to AAA (7.0+).",
+        diagramNodes: ["WIREFRAME GRID", "ACCESSIBILITY", "TOUCH FEEDBACK"],
+        xrayHeadline: "Great Software Feels Effortless Because It's Engineered That Way.",
+        xrayBullets: [
+          "Layout grids organize information so your eyes know where to look in 0.5 seconds.",
+          "Contrast ratios ensure text is readable even outdoors in bright sunlight.",
+          "Frontend engineers turn raw code into smooth, interactive mobile & web apps.",
+        ],
+        speakerCue:
+          "Point out how frustrating the broken screen looked before they fixed it. Explain that UI/UX & Frontend Engineers design every app they use daily (Instagram, UPI, Swiggy) so humans never have to think about the code underneath.",
+      },
+      {
+        num: 3,
+        code: "CLD-03",
+        title: "TRAFFIC ROUTER",
+        dept: "Networks & Cloud Computing",
+        accent: "#60a5fa",
+        badgeClass: "text-blue-300 border-blue-500/40 bg-blue-500/10",
+        shortTask: "Connect offline cloud servers with fiber cables and balance traffic below 65% load.",
+        diagramNodes: ["100+ PHONES", "LOAD BALANCER", "CLOUD SERVERS"],
+        xrayHeadline: "How Apps Survive Millions of Users Clicking at Once.",
+        xrayBullets: [
+          "One server crashes when an entire stadium or college logs in together.",
+          "A Load Balancer splits incoming requests across backup servers in milliseconds.",
+          "Cloud Computing lets apps scale up during peak traffic and scale down to save power.",
+        ],
+        speakerCue:
+          "Tell them: 'Right now, every phone in this hall is talking to a cloud server at the exact same second.' Connect this to IPL live streaming, exam result portals, and UPI payments.",
+      },
+      {
+        num: 4,
+        code: "SEC-04",
+        title: "THE AIRLOCK",
+        dept: "Cybersecurity",
+        accent: "#fbbf24",
+        badgeClass: "text-amber-300 border-amber-500/40 bg-amber-500/10",
+        shortTask: "Hold UV SCAN to inspect hidden data, then BLOCK hackers and ALLOW safe users.",
+        diagramNodes: ["INCOMING PACKET", "DEEP INSPECTION", "FIREWALL GATE"],
+        xrayHeadline: "Never Trust Surface Appearances — Inspect the Metadata.",
+        xrayBullets: [
+          "Attackers disguise phishing links and fake logins to look completely normal.",
+          "Security systems inspect hidden clues: IP origin, weak passwords, and spoofed URLs.",
+          "Cybersecurity engineers & ethical hackers find and patch flaws before attackers do.",
+        ],
+        speakerCue:
+          "Highlight how a login looked harmless until they held the UV Scanner. Explain how Cybersecurity protects banking apps, college portals, and personal privacy.",
+      },
+      {
+        num: 5,
+        code: "AID-05",
+        title: "TRAIN THE BOT",
+        dept: "Artificial Intelligence & Data Science",
+        accent: "#34d399",
+        badgeClass: "text-emerald-300 border-emerald-500/40 bg-emerald-500/10",
+        shortTask: "Sort 4 sample messages into SAFE or SPAM, then launch Auto-AI to classify 40 more.",
+        diagramNodes: ["LABELED DATA", "PATTERN MODEL", "AUTO PREDICTION"],
+        xrayHeadline: "You Didn't Write Rules — You Taught It With Examples.",
+        xrayBullets: [
+          "Traditional code follows strict IF/ELSE rules written by a human programmer.",
+          "Machine Learning studies labeled examples to draw its own decision boundary.",
+          "Once trained, an AI model classifies thousands of new items in under a second.",
+        ],
+        speakerCue:
+          "Point to the 2D radar: 'Notice you only sorted 4 messages, and the computer handled the next 40 automatically.' Connect this to spam filters, YouTube recommendations, and face unlock.",
+      },
+    ];
+
+    const RANDOM_NAMES = [
+      "Quantum Tigers", "Cyber Falcons", "Neon Wizards", "Volt Ninjas",
+      "Binary Pilots", "Pixel Rangers", "Turbo Sparks", "Nova Coders",
+      "Pulse Mavericks", "Logic Titans", "Apex Circuits", "Omega Bots",
+    ];
+
+    // =========================================================================
+    // MINI-GAME 1: THERMAL CORE (IoT & Embedded Systems)
+    // =========================================================================
+    function Stage1IoT({ onComplete }) {
+      const [throttle, setThrottle] = useState(25);
+      const [temp, setTemp] = useState(72);
+      const [history, setHistory] = useState(() => Array(36).fill(72));
+      const [holdSec, setHoldSec] = useState(0);
+      const [surge, setSurge] = useState(false);
+      const doneRef = useRef(false);
+      const startRef = useRef(Date.now());
+      const throttleRef = useRef(25);
+      throttleRef.current = throttle;
+
+      useEffect(() => {
+        let tick = 0;
+        const iv = setInterval(() => {
+          if (doneRef.current) return;
+          tick++;
+          const isSurge = tick % 45 > 32;
+          setSurge(isSurge);
+          const heatInput = isSurge ? 3.2 : 1.9;
+          const cooling = (throttleRef.current / 100) * 3.8;
+
+          setTemp((prev) => {
+            const next = Math.max(15, Math.min(98, prev + (heatInput - cooling) * 1.4));
+            setHistory((h) => [...h.slice(1), next]);
+
+            if (next >= 40 && next <= 60) {
+              setHoldSec((s) => {
+                const ns = Math.min(6, +(s + 0.15).toFixed(2));
+                if (ns >= 6 && !doneRef.current) {
+                  doneRef.current = true;
+                  sfx.win();
+                  onComplete(Date.now() - startRef.current);
+                }
+                return ns;
+              });
+            } else {
+              setHoldSec((s) => Math.max(0, +(s - 0.12).toFixed(2)));
+            }
+            return next;
+          });
+        }, 150);
+        return () => clearInterval(iv);
+      }, [onComplete]);
+
+      const inZone = temp >= 40 && temp <= 60;
+      const points = history
+        .map((v, i) => `${(i / (history.length - 1)) * 280},${110 - ((v - 10) / 90) * 100}`)
+        .join(" ");
+
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between text-xs font-mono">
+            <span className={surge ? "text-red-400 animate-pulse font-bold" : "text-slate-400"}>
+              {surge ? "⚠ HEAT SURGE ACTIVE" : "● THERMAL LOAD: NORMAL"}
+            </span>
+            <span className={inZone ? "text-emerald-400 font-bold" : "text-amber-300 font-bold"}>
+              {temp.toFixed(1)}°C
+            </span>
+          </div>
+
+          {/* Oscilloscope */}
+          <div className="relative rounded-xl bg-slate-950/90 border border-cyan-500/30 p-3 overflow-hidden">
+            <svg viewBox="0 0 280 110" className="w-full h-32">
+              {/* Green Safe Band (40C - 60C) */}
+              <rect x="0" y="54" width="280" height="23" fill="rgba(16, 185, 129, 0.18)" />
+              <line x1="0" y1="54" x2="280" y2="54" stroke="#10b981" strokeDasharray="4 4" strokeWidth="1" />
+              <line x1="0" y1="77" x2="280" y2="77" stroke="#10b981" strokeDasharray="4 4" strokeWidth="1" />
+              <text x="6" y="69" fill="#34d399" fontSize="8" fontFamily="monospace">SAFE ZONE (40°–60°)</text>
+              <polyline
+                fill="none"
+                stroke={inZone ? "#34d399" : temp > 60 ? "#f87171" : "#38bdf8"}
+                strokeWidth="3"
+                strokeLinejoin="round"
+                points={points}
+              />
+            </svg>
+          </div>
+
+          {/* Stability Progress + Turbine */}
+          <div className="flex items-center gap-4 glass-card rounded-xl p-3">
+            <div className="w-12 h-12 flex items-center justify-center rounded-full bg-slate-900 border border-cyan-500/40 shrink-0">
+              <svg
+                viewBox="0 0 24 24"
+                className="w-8 h-8 text-cyan-400"
+                style={{
+                  animation: throttle > 5 ? `spinSlow ${Math.max(0.18, 1.4 - throttle / 85)}s linear infinite` : "none",
+                }}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
+                <circle cx="12" cy="12" r="2.5" />
+                <path d="M12 2c2.5 0 4 2 2 5l-2 2.5L10 7c-2-3-.5-5 2-5z" />
+                <path d="M22 12c0 2.5-2 4-5 2l-2.5-2L17 10c3-2 5-.5 5 2z" />
+                <path d="M12 22c-2.5 0-4-2-2-5l2-2.5L14 17c2 3 .5 5-2 5z" />
+                <path d="M2 12c0-2.5 2-4 5-2l2.5 2L7 14c-3 2-5 .5-5-2z" />
+              </svg>
+            </div>
+            <div className="flex-1">
+              <div className="flex justify-between text-xs font-mono mb-1">
+                <span className="text-slate-300">HOLD IN SAFE ZONE</span>
+                <span className="text-emerald-400 font-bold">{holdSec.toFixed(1)}s / 6.0s</span>
+              </div>
+              <div className="h-3 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-150"
+                  style={{ width: `${(holdSec / 6) * 100}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Throttle Fader */}
+          <div className="glass-card rounded-xl p-4 space-y-2">
+            <div className="flex justify-between text-xs font-mono">
+              <span className="text-cyan-300 font-bold">COOLING FAN THROTTLE</span>
+              <span className="text-white font-bold">{throttle}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={throttle}
+              onChange={(e) => setThrottle(Number(e.target.value))}
+              className="w-full"
+            />
+            <div className="flex justify-between text-[10px] text-slate-400 font-mono">
+              <span>0% (HOTTER)</span>
+              <span>50%</span>
+              <span>100% (MAX COOL)</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MINI-GAME 2: SHIP THE APP (UI/UX & Frontend Engineering)
+    // =========================================================================
+    function Stage2UIUX({ onComplete }) {
+      const [placed, setPlaced] = useState({ header: false, hero: false, cta: false });
+      const [selected, setSelected] = useState(null);
+      const [contrast, setContrast] = useState(25);
+      const startRef = useRef(Date.now());
+      const doneRef = useRef(false);
+
+      const ratio = +(1.8 + (contrast / 100) * 11.2).toFixed(1);
+      const contrastOk = ratio >= 7.0;
+      const allPlaced = placed.header && placed.hero && placed.cta;
+
+      const placeItem = (slot) => {
+        if (selected === slot || !selected) {
+          if (!selected) return;
+          sfx.snap();
+          setPlaced((p) => ({ ...p, [slot]: true }));
+          setSelected(null);
+        } else {
+          sfx.warn();
+        }
+      };
+
+      const handleShip = () => {
+        if (!allPlaced || !contrastOk || doneRef.current) return;
+        doneRef.current = true;
+        sfx.win();
+        onComplete(Date.now() - startRef.current);
+      };
+
+      const blocks = [
+        { id: "header", label: "Navigation Bar", desc: "Top logo & menu" },
+        { id: "hero", label: "Product Card", desc: "Main image & price" },
+        { id: "cta", label: "Pay Now Button", desc: "Bottom action" },
+      ];
+
+      const textLightness = Math.round(30 + (contrast / 100) * 70);
+
+      return (
+        <div className="space-y-4">
+          {/* Component Tray */}
+          <div className="glass-card rounded-xl p-3">
+            <div className="text-[11px] font-mono text-pink-300 mb-2">
+              STEP 1: TAP A BLOCK, THEN TAP ITS MATCHING SLOT IN THE PHONE
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {blocks.map((b) => {
+                const isDone = placed[b.id];
+                const isSel = selected === b.id;
+                return (
+                  <button
+                    key={b.id}
+                    disabled={isDone}
+                    onClick={() => { sfx.click(); setSelected(b.id); }}
+                    className={`p-2 rounded-lg text-left border transition-all ${
+                      isDone
+                        ? "opacity-30 border-slate-700 bg-slate-900"
+                        : isSel
+                        ? "border-pink-400 bg-pink-500/20 scale-[1.03] shadow-lg shadow-pink-500/20"
+                        : "border-slate-700 bg-slate-800/80 hover:border-pink-400/60"
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-white">{b.label}</div>
+                    <div className="text-[10px] text-slate-400">{isDone ? "Placed ✓" : b.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Phone Wireframe */}
+          <div className="mx-auto max-w-[260px] rounded-3xl border-2 border-slate-700 bg-slate-950 p-3 space-y-2.5 shadow-2xl">
+            <div className="w-16 h-1.5 bg-slate-800 rounded-full mx-auto mb-1" />
+            {[
+              { id: "header", title: "TOP SLOT: NAVIGATION", h: "h-10" },
+              { id: "hero", title: "MIDDLE SLOT: PRODUCT CARD", h: "h-24" },
+              { id: "cta", title: "BOTTOM SLOT: PAY BUTTON", h: "h-12" },
+            ].map((slot) => (
+              <button
+                key={slot.id}
+                onClick={() => placeItem(slot.id)}
+                className={`w-full ${slot.h} rounded-xl border-2 border-dashed flex items-center justify-center transition-all ${
+                  placed[slot.id]
+                    ? "border-emerald-400/70 bg-slate-900"
+                    : selected === slot.id
+                    ? "border-pink-400 bg-pink-500/15 animate-pulse"
+                    : "border-slate-700 bg-slate-900/40"
+                }`}
+              >
+                {placed[slot.id] ? (
+                  <span
+                    className="text-xs font-bold tracking-wide"
+                    style={{ color: `hsl(0, 0%, ${textLightness}%)` }}
+                  >
+                    {slot.id === "header" && "⚡ CAMPUS PAY   ☰"}
+                    {slot.id === "hero" && "Smart Lab Kit — ₹499"}
+                    {slot.id === "cta" && "CONFIRM & PAY →"}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-mono text-slate-500">{slot.title}</span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {/* Contrast Slider */}
+          <div className="glass-card rounded-xl p-3 space-y-2">
+            <div className="flex justify-between text-xs font-mono">
+              <span className="text-pink-300">STEP 2: TEXT CONTRAST (TARGET ≥ 7.0)</span>
+              <span className={contrastOk ? "text-emerald-400 font-bold" : "text-amber-300 font-bold"}>
+                {ratio}:1 {contrastOk ? "AAA ✓" : "LOW"}
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={contrast}
+              onChange={(e) => setContrast(Number(e.target.value))}
+              className="w-full"
+            />
+          </div>
+
+          <button
+            onClick={handleShip}
+            disabled={!allPlaced || !contrastOk}
+            className={`w-full py-3.5 rounded-xl font-bold tracking-wide transition-all ${
+              allPlaced && contrastOk
+                ? "bg-gradient-to-r from-pink-500 to-fuchsia-500 text-white shadow-lg shadow-pink-500/30 active:scale-95"
+                : "bg-slate-800 text-slate-500 cursor-not-allowed"
+            }`}
+          >
+            {allPlaced && contrastOk ? "🚀 SHIP POLISHED APP" : "FINISH LAYOUT & CONTRAST TO SHIP"}
+          </button>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MINI-GAME 3: TRAFFIC ROUTER (Networks & Cloud Computing)
+    // =========================================================================
+    function Stage3Cloud({ onComplete }) {
+      const [cables, setCables] = useState({ b: false, c: false });
+      const [balance, setBalance] = useState(15); // 50 is balanced
+      const [hold, setHold] = useState(0);
+      const startRef = useRef(Date.now());
+      const doneRef = useRef(false);
+
+      const activeCount = 1 + (cables.b ? 1 : 0) + (cables.c ? 1 : 0);
+      const skew = Math.abs(balance - 50);
+      const loadA = Math.min(100, Math.round((100 / activeCount) + (balance - 50) * 0.9));
+      const loadB = cables.b ? Math.min(100, Math.round((100 / activeCount) - (balance - 50) * 0.45)) : 0;
+      const loadC = cables.c ? Math.min(100, Math.round((100 / activeCount) - (balance - 50) * 0.45)) : 0;
+
+      const allHealthy = cables.b && cables.c && loadA < 65 && loadB < 65 && loadC < 65;
+
+      useEffect(() => {
+        const iv = setInterval(() => {
+          if (doneRef.current) return;
+          if (allHealthy) {
+            setHold((h) => {
+              const nh = Math.min(3, +(h + 0.15).toFixed(2));
+              if (nh >= 3 && !doneRef.current) {
+                doneRef.current = true;
+                sfx.win();
+                onComplete(Date.now() - startRef.current);
+              }
+              return nh;
+            });
+          } else {
+            setHold(0);
+          }
+        }, 150);
+        return () => clearInterval(iv);
+      }, [allHealthy, onComplete]);
+
+      return (
+        <div className="space-y-4">
+          {/* Network Topology SVG */}
+          <div className="glass-card rounded-xl p-4">
+            <div className="text-[11px] font-mono text-blue-300 mb-3 text-center">
+              STEP 1: TAP OFFLINE SERVERS TO PLUG IN FIBER CABLES
+            </div>
+            <svg viewBox="0 0 300 135" className="w-full h-36">
+              {/* Cable A (always on) */}
+              <path d="M 150 32 C 150 65, 50 55, 50 88" fill="none" stroke="#60a5fa" strokeWidth="3.5" />
+              {/* Cable B */}
+              <path
+                d="M 150 32 L 150 88"
+                fill="none"
+                stroke={cables.b ? "#34d399" : "#334155"}
+                strokeWidth={cables.b ? "3.5" : "2"}
+                strokeDasharray={cables.b ? "none" : "5 5"}
+              />
+              {/* Cable C */}
+              <path
+                d="M 150 32 C 150 65, 250 55, 250 88"
+                fill="none"
+                stroke={cables.c ? "#34d399" : "#334155"}
+                strokeWidth={cables.c ? "3.5" : "2"}
+                strokeDasharray={cables.c ? "none" : "5 5"}
+              />
+
+              {/* Load Balancer Node */}
+              <rect x="92" y="4" width="116" height="28" rx="8" fill="#1e293b" stroke="#60a5fa" strokeWidth="2" />
+              <text x="150" y="22" textAnchor="middle" fill="#e2e8f0" fontSize="10" fontWeight="bold" fontFamily="monospace">
+                LOAD BALANCER
+              </text>
+
+              {/* Server A */}
+              <g>
+                <rect x="14" y="88" width="72" height="42" rx="8" fill="#0f172a" stroke={loadA >= 65 ? "#f87171" : "#34d399"} strokeWidth="2" />
+                <text x="50" y="106" textAnchor="middle" fill="#fff" fontSize="9" fontFamily="monospace">SERVER A</text>
+                <text x="50" y="122" textAnchor="middle" fill={loadA >= 65 ? "#f87171" : "#34d399"} fontSize="11" fontWeight="bold" fontFamily="monospace">{loadA}%</text>
+              </g>
+
+              {/* Server B */}
+              <g onClick={() => { sfx.snap(); setCables((c) => ({ ...c, b: true })); }} style={{ cursor: "pointer" }}>
+                <rect x="114" y="88" width="72" height="42" rx="8" fill="#0f172a" stroke={!cables.b ? "#f59e0b" : loadB >= 65 ? "#f87171" : "#34d399"} strokeWidth="2" />
+                <text x="150" y="106" textAnchor="middle" fill="#fff" fontSize="9" fontFamily="monospace">SERVER B</text>
+                <text x="150" y="122" textAnchor="middle" fill={!cables.b ? "#fbbf24" : "#34d399"} fontSize="10" fontWeight="bold" fontFamily="monospace">
+                  {cables.b ? `${loadB}%` : "+ PLUG IN"}
+                </text>
+              </g>
+
+              {/* Server C */}
+              <g onClick={() => { sfx.snap(); setCables((c) => ({ ...c, c: true })); }} style={{ cursor: "pointer" }}>
+                <rect x="214" y="88" width="72" height="42" rx="8" fill="#0f172a" stroke={!cables.c ? "#f59e0b" : loadC >= 65 ? "#f87171" : "#34d399"} strokeWidth="2" />
+                <text x="250" y="106" textAnchor="middle" fill="#fff" fontSize="9" fontFamily="monospace">SERVER C</text>
+                <text x="250" y="122" textAnchor="middle" fill={!cables.c ? "#fbbf24" : "#34d399"} fontSize="10" fontWeight="bold" fontFamily="monospace">
+                  {cables.c ? `${loadC}%` : "+ PLUG IN"}
+                </text>
+              </g>
+            </svg>
+          </div>
+
+          {/* Traffic Split Balance Slider */}
+          <div className="glass-card rounded-xl p-4 space-y-2">
+            <div className="flex justify-between text-xs font-mono">
+              <span className="text-blue-300">STEP 2: BALANCE TRAFFIC SPLIT</span>
+              <span className={allHealthy ? "text-emerald-400 font-bold" : "text-amber-300"}>
+                {allHealthy ? `STABLE (${hold.toFixed(1)}s / 3.0s)` : "OVERLOAD DETECTED"}
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={balance}
+              onChange={(e) => setBalance(Number(e.target.value))}
+              className="w-full"
+            />
+            <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-blue-400 to-emerald-400 transition-all duration-150"
+                style={{ width: `${(hold / 3) * 100}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MINI-GAME 4: THE AIRLOCK (Cybersecurity)
+    // =========================================================================
+    function Stage4Cyber({ onComplete }) {
+      const packets = useMemo(() => [
+        {
+          id: 1,
+          user: "Priya (Student)",
+          visible: "College Portal Login",
+          hidden: "IP: Campus Wi-Fi • HTTPS Valid • 2FA Verified",
+          isThreat: false,
+        },
+        {
+          id: 2,
+          user: "Admin_Support",
+          visible: "Urgent Password Reset",
+          hidden: "URL: col1ege-free-login.xyz • Spoofed Domain!",
+          isThreat: true,
+        },
+        {
+          id: 3,
+          user: "Guest_994",
+          visible: "Library Wi-Fi Access",
+          hidden: "Password: '1234' • 84 Failed Attempts in 2s!",
+          isThreat: true,
+        },
+        {
+          id: 4,
+          user: "Lab Printer #2",
+          visible: "PDF Print Job",
+          hidden: "Internal LAN • Signed Certificate • Clean File",
+          isThreat: false,
+        },
+      ], []);
+
+      const [idx, setIdx] = useState(0);
+      const [scanning, setScanning] = useState(false);
+      const [feedback, setFeedback] = useState("");
+      const startRef = useRef(Date.now());
+      const doneRef = useRef(false);
+
+      const current = packets[idx];
+
+      const decide = (allow) => {
+        if (!current || doneRef.current) return;
+        const correct = (allow && !current.isThreat) || (!allow && current.isThreat);
+        if (correct) {
+          sfx.snap();
+          setFeedback("");
+          setScanning(false);
+          if (idx + 1 >= packets.length) {
+            doneRef.current = true;
+            sfx.win();
+            onComplete(Date.now() - startRef.current);
+          } else {
+            setIdx(idx + 1);
+          }
+        } else {
+          sfx.warn();
+          setFeedback("Wrong call! Hold UV SCAN first to inspect hidden metadata.");
+        }
+      };
+
+      return (
+        <div className="space-y-4">
+          <div className="flex justify-between text-xs font-mono text-amber-300">
+            <span>PACKET {idx + 1} OF {packets.length}</span>
+            <span>HOLD UV SCAN TO INSPECT</span>
+          </div>
+
+          {current && (
+            <div
+              className={`rounded-2xl p-5 border-2 transition-all ${
+                scanning
+                  ? "bg-indigo-950/90 border-violet-400 shadow-lg shadow-violet-500/30"
+                  : "glass-card border-slate-700"
+              }`}
+            >
+              <div className="text-xs font-mono text-slate-400">INCOMING REQUEST</div>
+              <div className="text-xl font-bold text-white mt-1">{current.user}</div>
+              <div className="text-sm text-slate-300 mt-0.5">{current.visible}</div>
+
+              <div className="mt-4 p-3 rounded-xl bg-slate-950/90 border border-slate-800 min-h-[64px] flex items-center">
+                {scanning ? (
+                  <div className={`text-xs font-mono font-bold ${current.isThreat ? "text-red-400" : "text-emerald-400"}`}>
+                    🔍 UV X-RAY: {current.hidden}
+                  </div>
+                ) : (
+                  <div className="text-xs font-mono text-slate-500">
+                    [ HIDDEN METADATA ENCRYPTED — HOLD UV SCAN ]
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {feedback && (
+            <div className="text-xs font-mono text-red-400 text-center bg-red-500/10 border border-red-500/30 rounded-lg py-2 px-3">
+              {feedback}
+            </div>
+          )}
+
+          {/* UV Scan Hold Button */}
+          <button
+            onPointerDown={() => { sfx.click(); setScanning(true); }}
+            onPointerUp={() => setScanning(false)}
+            onPointerLeave={() => setScanning(false)}
+            className={`w-full py-3.5 rounded-xl font-mono font-bold border-2 transition-all ${
+              scanning
+                ? "bg-violet-600 border-violet-300 text-white scale-[0.98]"
+                : "bg-violet-950/60 border-violet-500/60 text-violet-200"
+            }`}
+          >
+            🔦 {scanning ? "UV SCANNING ACTIVE..." : "HOLD TO UV SCAN METADATA"}
+          </button>
+
+          {/* Block / Allow Controls */}
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              onClick={() => decide(false)}
+              className="py-3.5 rounded-xl bg-red-500/20 border border-red-500/60 text-red-300 font-bold active:scale-95"
+            >
+              ⛔ BLOCK THREAT
+            </button>
+            <button
+              onClick={() => decide(true)}
+              className="py-3.5 rounded-xl bg-emerald-500/20 border border-emerald-500/60 text-emerald-300 font-bold active:scale-95"
+            >
+              ✅ ALLOW SAFE
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MINI-GAME 5: TRAIN THE BOT (AI & Data Science)
+    // =========================================================================
+    function Stage5AI({ onComplete }) {
+      const samples = useMemo(() => [
+        { id: 1, text: "WIN ₹50,000 INSTANT CASH CLICK NOW!", label: "spam" },
+        { id: 2, text: "Lab class shifted to Room 204 at 10 AM.", label: "safe" },
+        { id: 3, text: "FREE IPHONE WINNER — SEND OTP NOW", label: "spam" },
+        { id: 4, text: "Mom: Pick up milk on your way home.", label: "safe" },
+      ], []);
+
+      const [idx, setIdx] = useState(0);
+      const [trained, setTrained] = useState(0);
+      const [runningAuto, setRunningAuto] = useState(false);
+      const [autoCount, setAutoCount] = useState(0);
+      const [hint, setHint] = useState("");
+      const startRef = useRef(Date.now());
+      const doneRef = useRef(false);
+
+      const classify = (choice) => {
+        if (trained >= samples.length) return;
+        if (samples[idx].label === choice) {
+          sfx.snap();
+          setHint("");
+          setTrained((t) => t + 1);
+          setIdx((i) => i + 1);
+        } else {
+          sfx.warn();
+          setHint("Look closely at the message — is it real or a scam?");
+        }
+      };
+
+      const launchAutoAI = () => {
+        if (trained < samples.length || runningAuto) return;
+        sfx.click();
+        setRunningAuto(true);
+        let c = 0;
+        const iv = setInterval(() => {
+          c += 2;
+          setAutoCount(c);
+          if (c >= 40) {
+            clearInterval(iv);
+            if (!doneRef.current) {
+              doneRef.current = true;
+              sfx.win();
+              onComplete(Date.now() - startRef.current);
+            }
+          }
+        }, 90);
+      };
+
+      return (
+        <div className="space-y-4">
+          {/* 2D AI Pattern Radar */}
+          <div className="glass-card rounded-xl p-3">
+            <div className="flex justify-between text-[11px] font-mono text-emerald-300 mb-2">
+              <span>AI MODEL ACCURACY</span>
+              <span>{Math.round((trained / samples.length) * 100)}% TRAINED</span>
+            </div>
+            <svg viewBox="0 0 260 95" className="w-full h-24 bg-slate-950 rounded-lg border border-slate-800">
+              {/* Decision Boundary sharpens as trained grows */}
+              <line
+                x1="130"
+                y1="5"
+                x2="130"
+                y2="90"
+                stroke="#34d399"
+                strokeWidth={trained === 4 ? "2.5" : "1.5"}
+                strokeDasharray={trained === 4 ? "none" : "4 4"}
+                opacity={0.25 + trained * 0.18}
+              />
+              <text x="12" y="16" fill="#f87171" fontSize="8" fontFamily="monospace">SPAM CLUSTER</text>
+              <text x="175" y="16" fill="#34d399" fontSize="8" fontFamily="monospace">SAFE CLUSTER</text>
+              {[...Array(10)].map((_, i) => (
+                <circle
+                  key={`s${i}`}
+                  cx={runningAuto ? 25 + (i * 9) % 85 : 30 + (i * 21) % 200}
+                  cy={28 + (i * 19) % 55}
+                  r="4"
+                  fill="#f87171"
+                  style={{ transition: "all 0.6s ease" }}
+                />
+              ))}
+              {[...Array(10)].map((_, i) => (
+                <circle
+                  key={`g${i}`}
+                  cx={runningAuto ? 150 + (i * 9) % 90 : 40 + (i * 23) % 190}
+                  cy={28 + (i * 17) % 55}
+                  r="4"
+                  fill="#34d399"
+                  style={{ transition: "all 0.6s ease" }}
+                />
+              ))}
+            </svg>
+          </div>
+
+          {trained < samples.length ? (
+            <>
+              <div className="glass-card rounded-2xl p-4 border border-emerald-500/30">
+                <div className="text-[10px] font-mono text-slate-400">
+                  TRAINING EXAMPLE {trained + 1} OF {samples.length}
+                </div>
+                <div className="text-base font-bold text-white mt-1.5">
+                  "{samples[idx].text}"
+                </div>
+              </div>
+              {hint && <div className="text-xs font-mono text-amber-300 text-center">{hint}</div>}
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  onClick={() => classify("spam")}
+                  className="py-3.5 rounded-xl bg-red-500/20 border border-red-500/60 text-red-300 font-bold active:scale-95"
+                >
+                  🚫 LABEL SPAM
+                </button>
+                <button
+                  onClick={() => classify("safe")}
+                  className="py-3.5 rounded-xl bg-emerald-500/20 border border-emerald-500/60 text-emerald-300 font-bold active:scale-95"
+                >
+                  💬 LABEL SAFE
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3">
+              <button
+                onClick={launchAutoAI}
+                disabled={runningAuto}
+                className="w-full py-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 font-extrabold text-base shadow-lg shadow-emerald-500/30 active:scale-95"
+              >
+                {runningAuto ? `🤖 AUTO-SORTING: ${autoCount} / 40 MESSAGES...` : "⚡ LAUNCH AUTO-AI ON 40 MESSAGES"}
+              </button>
+              {runningAuto && (
+                <div className="h-3 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-100"
+                    style={{ width: `${(autoCount / 40) * 100}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // X-RAY BLUEPRINT VIEW (Shown on Student & Projector when Host Locks)
+    // =========================================================================
+    function XRayCard({ stage, large = false }) {
+      return (
+        <div className={`glass-card rounded-3xl border-2 border-cyan-400/40 ${large ? "p-10" : "p-5"} space-y-5`}>
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className={`px-3 py-1 rounded-full text-xs font-mono border ${stage.badgeClass}`}>
+              X-RAY BLUEPRINT • {stage.code}
+            </span>
+            <span className="text-xs font-mono text-cyan-300 animate-pulse">
+              ● LISTEN TO STAGE EXPLANATION
+            </span>
+          </div>
+
+          <div>
+            <div className={`font-mono uppercase tracking-widest text-slate-400 ${large ? "text-sm" : "text-xs"}`}>
+              IT DEPARTMENT UNLOCKED
+            </div>
+            <h2 className={`font-extrabold text-white mt-1 ${large ? "text-5xl" : "text-2xl"}`}>
+              {stage.dept}
+            </h2>
+            <p className={`text-cyan-300 font-medium mt-2 ${large ? "text-2xl" : "text-sm"}`}>
+              {stage.xrayHeadline}
+            </p>
+          </div>
+
+          {/* 3-Node Architecture Flow */}
+          <div className="grid grid-cols-3 gap-2 items-center py-3">
+            {stage.diagramNodes.map((node, i) => (
+              <div
+                key={node}
+                className="rounded-xl bg-slate-950/90 border border-cyan-500/30 p-3 text-center relative"
+              >
+                <div className="text-[10px] font-mono text-slate-500">STEP 0{i + 1}</div>
+                <div className={`font-mono font-bold text-cyan-200 mt-1 ${large ? "text-base" : "text-[11px]"}`}>
+                  {node}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <ul className={`space-y-2.5 ${large ? "text-xl" : "text-sm"} text-slate-200`}>
+            {stage.xrayBullets.map((b, i) => (
+              <li key={i} className="flex items-start gap-2.5">
+                <span className="text-cyan-400 font-bold">▸</span>
+                <span>{b}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // PIN LOCK GATE (Protects ?role=host and ?role=stage from Students)
+    // =========================================================================
+    function PinGate({ roleLabel, onUnlock }) {
+      const [pin, setPin] = useState("");
+      const [err, setErr] = useState("");
+
+      const submit = (e) => {
+        e.preventDefault();
+        const trimmed = pin.trim();
+        if (!trimmed) return;
+        // In local mode, check against DEFAULT_LOCAL_PIN.
+        // In Firebase mode, Firestore Security Rules validate the PIN on write.
+        if (!fbDb && trimmed !== DEFAULT_LOCAL_PIN) {
+          sfx.warn();
+          setErr(`Invalid local demo PIN (try ${DEFAULT_LOCAL_PIN})`);
+          return;
+        }
+        sfx.snap();
+        sessionStorage.setItem("uth_host_pin", trimmed);
+        onUnlock(trimmed);
+      };
+
+      return (
+        <div className="min-h-screen flex items-center justify-center p-4">
+          <form onSubmit={submit} className="glass-card max-w-sm w-full rounded-3xl p-6 space-y-5 border border-cyan-500/30">
+            <div>
+              <div className="text-xs font-mono text-cyan-400">RESTRICTED ACCESS</div>
+              <h1 className="text-2xl font-extrabold text-white mt-1">{roleLabel}</h1>
+              <p className="text-xs text-slate-400 mt-1">
+                Enter the Faculty / Host PIN to unlock this screen.
+              </p>
+            </div>
+            <input
+              type="password"
+              inputMode="numeric"
+              placeholder="Enter Host PIN"
+              value={pin}
+              onChange={(e) => { setPin(e.target.value); setErr(""); }}
+              className="w-full px-4 py-3.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono text-center text-lg tracking-widest focus:border-cyan-400 outline-none"
+              autoFocus
+            />
+            {err && <div className="text-xs font-mono text-red-400 text-center">{err}</div>}
+            <button
+              type="submit"
+              className="w-full py-3.5 rounded-xl bg-cyan-500 text-slate-950 font-extrabold tracking-wide active:scale-95"
+            >
+              UNLOCK {roleLabel.toUpperCase()}
+            </button>
+          </form>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MAIN APPLICATION
+    // =========================================================================
+    function App() {
+      const role = useMemo(() => {
+        const params = new URLSearchParams(window.location.search);
+        const r = params.get("role");
+        if (r === "host" || r === "stage") return r;
+        return "student";
+      }, []);
+
+      const [hostPin, setHostPin] = useState(() => sessionStorage.getItem("uth_host_pin") || "");
+      const [user, setUser] = useState(null);
+      const [room, setRoom] = useState({
+        currentView: "lobby",
+        currentStage: 1,
+        isLocked: false,
+        updatedAt: Date.now(),
+      });
+      const [teams, setTeams] = useState([]);
+      const [teamInput, setTeamInput] = useState("");
+      const [copiedMsg, setCopiedMsg] = useState("");
+
+      const LOCAL_ROOM_KEY = "uth_v2_room";
+      const LOCAL_TEAMS_KEY = "uth_v2_teams";
+
+      const readLocalRoom = () => {
+        try {
+          return JSON.parse(localStorage.getItem(LOCAL_ROOM_KEY)) || {
+            currentView: "lobby",
+            currentStage: 1,
+            isLocked: false,
+            updatedAt: Date.now(),
+          };
+        } catch {
+          return { currentView: "lobby", currentStage: 1, isLocked: false, updatedAt: Date.now() };
+        }
+      };
+      const readLocalTeams = () => {
+        try { return JSON.parse(localStorage.getItem(LOCAL_TEAMS_KEY)) || []; } catch { return []; }
+      };
+
+      // 1. Auth Init (Firebase or Local Session UID)
+      useEffect(() => {
+        if (!fbAuth) {
+          let uid = sessionStorage.getItem("uth_local_uid");
+          if (!uid) {
+            uid = "local_" + Math.random().toString(36).slice(2, 9);
+            sessionStorage.setItem("uth_local_uid", uid);
+          }
+          setUser({ uid });
+          return;
+        }
+        fbAuth.signInAnonymously().catch((e) => console.error("Anon auth failed:", e));
+        return fbAuth.onAuthStateChanged((u) => setUser(u));
+      }, []);
+
+      // 2. Real-time Subscriptions (Firestore or localStorage + 1s fallback poll)
+      useEffect(() => {
+        if (!user) return;
+        if (!fbDb) {
+          const sync = () => {
+            setRoom(readLocalRoom());
+            setTeams(readLocalTeams());
+          };
+          sync();
+          window.addEventListener("storage", sync);
+          const poll = setInterval(sync, 1000);
+          return () => {
+            window.removeEventListener("storage", sync);
+            clearInterval(poll);
+          };
+        }
+
+        const roomRef = fbDb.doc(`artifacts/${APP_ID}/public/data/room/live`);
+        const teamsRef = fbDb.collection(`artifacts/${APP_ID}/public/data/teams`);
+
+        const unsubRoom = roomRef.onSnapshot((snap) => {
+          if (snap.exists) setRoom(snap.data());
+        });
+        const unsubTeams = teamsRef.onSnapshot((snap) => {
+          setTeams(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        });
+        return () => { unsubRoom(); unsubTeams(); };
+      }, [user]);
+
+      const myTeam = useMemo(() => {
+        if (!user) return null;
+        return teams.find((t) => t.id === user.uid) || null;
+      }, [teams, user]);
+
+      const sortedTeams = useMemo(() => {
+        return [...teams].sort((a, b) => (b.score || 0) - (a.score || 0));
+      }, [teams]);
+
+      const currentStageObj = STAGES[(room.currentStage || 1) - 1] || STAGES[0];
+
+      // Actions
+      const handleJoinTeam = async (e) => {
+        e.preventDefault();
+        const name = teamInput.trim();
+        if (!name || !user) return;
+        sfx.win();
+        const newTeam = {
+          id: user.uid,
+          name,
+          score: 0,
+          completedStages: {},
+          joinedAt: Date.now(),
+        };
+        if (!fbDb) {
+          const next = [...readLocalTeams().filter((t) => t.id !== user.uid), newTeam];
+          localStorage.setItem(LOCAL_TEAMS_KEY, JSON.stringify(next));
+          setTeams(next);
+          return;
+        }
+        await fbDb.doc(`artifacts/${APP_ID}/public/data/teams/${user.uid}`).set(newTeam);
+      };
+
+      const handleCompleteStage = useCallback(async (stageNum, timeMs) => {
+        if (!user || !myTeam) return;
+        const points = Math.max(120, Math.round(500 - timeMs / 100));
+        const completedStages = { ...(myTeam.completedStages || {}), [stageNum]: { timeMs, points } };
+        const score = Object.values(completedStages).reduce((s, x) => s + (x.points || 0), 0);
+        if (!fbDb) {
+          const next = readLocalTeams().map((t) =>
+            t.id === user.uid ? { ...t, completedStages, score } : t
+          );
+          localStorage.setItem(LOCAL_TEAMS_KEY, JSON.stringify(next));
+          setTeams(next);
+          return;
+        }
+        await fbDb.doc(`artifacts/${APP_ID}/public/data/teams/${user.uid}`).update({
+          completedStages,
+          score,
+        });
+      }, [user, myTeam]);
+
+      const handleUpdateRoom = async (patch) => {
+        sfx.click();
+        if (patch.isLocked) sfx.lock();
+        const next = { ...room, ...patch, hostPin, updatedAt: Date.now() };
+        if (!fbDb) {
+          localStorage.setItem(LOCAL_ROOM_KEY, JSON.stringify(next));
+          setRoom(next);
+          return;
+        }
+        try {
+          await fbDb.doc(`artifacts/${APP_ID}/public/data/room/live`).set(next, { merge: true });
+        } catch (e) {
+          alert("Firestore rejected write — verify your Host PIN matches Firestore Rules.");
+        }
+      };
+
+      const handleSimulateDemo = async () => {
+        sfx.click();
+        const generated = RANDOM_NAMES.slice(0, 6).map((name, i) => {
+          const completedStages = {};
+          let score = 0;
+          const upTo = Math.max(1, room.currentStage || 1);
+          for (let s = 1; s <= upTo; s++) {
+            if (Math.random() > 0.15) {
+              const timeMs = Math.round(6000 + Math.random() * 9000);
+              const points = Math.max(120, Math.round(500 - timeMs / 100));
+              completedStages[s] = { timeMs, points };
+              score += points;
+            }
+          }
+          return { id: `demo_${i + 1}`, name, score, completedStages, hostPin, joinedAt: Date.now() - i * 1000 };
+        });
+        if (!fbDb) {
+          const kept = readLocalTeams().filter((t) => !t.id.startsWith("demo_"));
+          const next = [...kept, ...generated];
+          localStorage.setItem(LOCAL_TEAMS_KEY, JSON.stringify(next));
+          setTeams(next);
+          return;
+        }
+        for (const t of generated) {
+          await fbDb.doc(`artifacts/${APP_ID}/public/data/teams/${t.id}`).set(t);
+        }
+      };
+
+      const handleResetSession = async () => {
+        sfx.lock();
+        const resetRoom = { currentView: "lobby", currentStage: 1, isLocked: false, hostPin, updatedAt: Date.now() };
+        if (!fbDb) {
+          localStorage.setItem(LOCAL_ROOM_KEY, JSON.stringify(resetRoom));
+          localStorage.setItem(LOCAL_TEAMS_KEY, JSON.stringify([]));
+          setRoom(resetRoom);
+          setTeams([]);
+          return;
+        }
+        await fbDb.doc(`artifacts/${APP_ID}/public/data/room/live`).set(resetRoom);
+        const snap = await fbDb.collection(`artifacts/${APP_ID}/public/data/teams`).get();
+        await Promise.all(snap.docs.map((d) => d.ref.delete()));
+      };
+
+      const copyUrl = (targetRole) => {
+        const u = new URL(window.location.href);
+        if (targetRole === "student") u.searchParams.delete("role");
+        else u.searchParams.set("role", targetRole);
+        navigator.clipboard?.writeText(u.toString());
+        setCopiedMsg(`Copied ${targetRole} link!`);
+        setTimeout(() => setCopiedMsg(""), 2000);
+      };
+
+      // Gate Host & Stage behind PIN
+      if ((role === "host" || role === "stage") && !hostPin) {
+        return (
+          <PinGate
+            roleLabel={role === "host" ? "Host Remote" : "Projector Screen"}
+            onUnlock={(p) => setHostPin(p)}
+          />
+        );
+      }
+
+      // =======================================================================
+      // VIEW 1: HOST REMOTE (?role=host)
+      // =======================================================================
+      if (role === "host") {
+        const solvedCount = teams.filter((t) => t.completedStages?.[room.currentStage]).length;
+        return (
+          <div className="max-w-lg mx-auto p-4 pb-12 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-mono text-cyan-400">
+                  {fbDb ? "● LIVE CLOUD SYNC" : "● LOCAL DEMO MODE"}
+                </div>
+                <h1 className="text-xl font-extrabold">HOST REMOTE</h1>
+              </div>
+              <div className="flex gap-2">
+                <button onClick={() => copyUrl("student")} className="px-2.5 py-1.5 rounded-lg glass-card text-xs font-mono text-cyan-300">
+                  Copy Student URL
+                </button>
+                <button onClick={() => copyUrl("stage")} className="px-2.5 py-1.5 rounded-lg glass-card text-xs font-mono text-pink-300">
+                  Copy Stage URL
+                </button>
+              </div>
+            </div>
+            {copiedMsg && <div className="text-xs font-mono text-emerald-400 text-right">{copiedMsg}</div>}
+
+            {/* Primary Stage-Gate Controls */}
+            <div className="glass-card rounded-2xl p-4 space-y-3 border border-cyan-500/30">
+              <div className="flex justify-between text-xs font-mono text-slate-400">
+                <span>TEAMS JOINED: <strong className="text-white">{teams.length}</strong></span>
+                <span>SOLVED STAGE {room.currentStage}: <strong className="text-emerald-400">{solvedCount}/{teams.length}</strong></span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => handleUpdateRoom({ currentView: "lobby", isLocked: false })}
+                  className={`py-3 rounded-xl font-bold text-sm ${room.currentView === "lobby" ? "bg-cyan-500 text-slate-950" : "bg-slate-800 text-slate-200"}`}
+                >
+                  📡 LOBBY (QR)
+                </button>
+                <button
+                  onClick={() => handleUpdateRoom({ currentView: "finale", isLocked: false })}
+                  className={`py-3 rounded-xl font-bold text-sm ${room.currentView === "finale" ? "bg-amber-400 text-slate-950" : "bg-slate-800 text-slate-200"}`}
+                >
+                  🏆 FINALE
+                </button>
+              </div>
+
+              <div className="grid grid-cols-5 gap-1.5">
+                {STAGES.map((s) => (
+                  <button
+                    key={s.num}
+                    onClick={() => handleUpdateRoom({ currentView: "stage", currentStage: s.num, isLocked: false })}
+                    className={`py-3 rounded-xl font-mono font-bold text-sm border ${
+                      room.currentView === "stage" && room.currentStage === s.num
+                        ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                        : "bg-slate-900 border-slate-800 text-slate-400"
+                    }`}
+                  >
+                    S{s.num}
+                  </button>
+                ))}
+              </div>
+
+              {room.currentView === "stage" && (
+                <button
+                  onClick={() => handleUpdateRoom({ isLocked: !room.isLocked })}
+                  className={`w-full py-4 rounded-xl font-extrabold text-base tracking-wide transition-all ${
+                    room.isLocked
+                      ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30"
+                      : "bg-amber-400 text-slate-950 shadow-lg shadow-amber-400/30"
+                  }`}
+                >
+                  {room.isLocked ? "▶ UNLOCK NEXT / RESUME PLAY" : "⏸ LOCK PHONES & SHOW X-RAY SLIDE"}
+                </button>
+              )}
+            </div>
+
+            {/* Live Speaker Cheat-Sheet */}
+            <div className="glass-card rounded-2xl p-4 space-y-2 border border-slate-700">
+              <div className="text-xs font-mono text-cyan-400">
+                SPEAKER NOTES — STAGE {currentStageObj.num}: {currentStageObj.dept.toUpperCase()}
+              </div>
+              <p className="text-sm text-slate-200 leading-relaxed">{currentStageObj.speakerCue}</p>
+            </div>
+
+            {/* Utilities */}
+            <div className="grid grid-cols-2 gap-3">
+              <button onClick={handleSimulateDemo} className="py-3 rounded-xl glass-card text-xs font-mono text-cyan-300 border border-cyan-500/30">
+                ⚡ SIMULATE 6 TEAMS
+              </button>
+              <button onClick={handleResetSession} className="py-3 rounded-xl glass-card text-xs font-mono text-red-300 border border-red-500/30">
+                🗑 RESET SESSION
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      // =======================================================================
+      // VIEW 2: PROJECTOR SCREEN (?role=stage)
+      // =======================================================================
+      if (role === "stage") {
+        const studentUrl = (() => {
+          const u = new URL(window.location.href);
+          u.searchParams.delete("role");
+          return u.toString();
+        })();
+        const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(studentUrl)}`;
+        const solvedCount = teams.filter((t) => t.completedStages?.[room.currentStage]).length;
+        const pct = teams.length ? Math.round((solvedCount / teams.length) * 100) : 0;
+
+        return (
+          <div className="min-h-screen p-8 flex flex-col justify-between max-w-7xl mx-auto">
+            {/* Top Bar */}
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <div>
+                <div className="text-xs font-mono tracking-widest text-cyan-400">INTERACTIVE IT DISCOVERY</div>
+                <h1 className="text-3xl font-extrabold tracking-tight">UNDER THE HOOD</h1>
+              </div>
+              <div className="flex items-center gap-4 font-mono text-sm">
+                <span className="px-4 py-1.5 rounded-full glass-card text-cyan-300">
+                  TEAMS ONLINE: <strong>{teams.length}</strong>
+                </span>
+                <span className="px-4 py-1.5 rounded-full glass-card text-slate-300">
+                  {room.currentView === "lobby" ? "LOBBY" : room.currentView === "finale" ? "FINALE" : `STAGE ${room.currentStage} / 5`}
+                </span>
+              </div>
+            </div>
+
+            {/* Center Content */}
+            <div className="my-auto py-8">
+              {room.currentView === "lobby" && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-10 items-center">
+                  <div className="space-y-4">
+                    <span className="px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 text-xs font-mono">
+                      SCAN TO JOIN ON YOUR PHONE
+                    </span>
+                    <h2 className="text-5xl font-extrabold leading-tight">
+                      Explore 5 Real Departments of IT — Live.
+                    </h2>
+                    <p className="text-lg text-slate-400">
+                      Pair up on one phone, scan the QR code, and pick a team name.
+                    </p>
+                    <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-700 font-mono text-sm text-cyan-300 break-all">
+                      {studentUrl}
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-center space-y-5">
+                    <div className="p-5 bg-white rounded-3xl shadow-2xl shadow-cyan-500/20">
+                      <img src={qrSrc} alt="Join QR" className="w-64 h-64" />
+                    </div>
+                    <div className="flex flex-wrap justify-center gap-2 max-w-md">
+                      {teams.slice(0, 12).map((t) => (
+                        <span key={t.id} className="px-3 py-1 rounded-full glass-card text-xs font-mono text-emerald-300">
+                          {t.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {room.currentView === "stage" && room.isLocked && (
+                <XRayCard stage={currentStageObj} large />
+              )}
+
+              {room.currentView === "stage" && !room.isLocked && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-start">
+                  <div className="glass-card rounded-3xl p-8 space-y-6 border border-cyan-500/30">
+                    <span className={`px-3 py-1 rounded-full text-xs font-mono border ${currentStageObj.badgeClass}`}>
+                      LIVE MISSION • STAGE {currentStageObj.num} OF 5
+                    </span>
+                    <h2 className="text-5xl font-extrabold">{currentStageObj.title}</h2>
+                    <p className="text-xl text-slate-300">{currentStageObj.shortTask}</p>
+                    <div className="space-y-2 pt-4">
+                      <div className="flex justify-between font-mono text-sm">
+                        <span className="text-slate-400">HALL COMPLETION</span>
+                        <span className="text-emerald-400 font-bold">{solvedCount} / {teams.length} TEAMS ({pct}%)</span>
+                      </div>
+                      <div className="h-5 bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="glass-card rounded-3xl p-8 space-y-4">
+                    <div className="text-xs font-mono text-cyan-400 tracking-widest">LIVE TOP 5 LEADERBOARD</div>
+                    {sortedTeams.slice(0, 5).map((t, i) => (
+                      <div key={t.id} className="flex items-center justify-between p-3.5 rounded-xl bg-slate-900/90 border border-slate-800">
+                        <div className="flex items-center gap-3">
+                          <span className="w-8 h-8 rounded-full bg-cyan-500/20 text-cyan-300 font-mono font-bold flex items-center justify-center">
+                            #{i + 1}
+                          </span>
+                          <span className="font-bold text-lg">{t.name}</span>
+                        </div>
+                        <span className="font-mono font-bold text-emerald-400 text-lg">{t.score || 0} pts</span>
+                      </div>
+                    ))}
+                    {sortedTeams.length === 0 && (
+                      <div className="text-slate-500 font-mono text-sm py-8 text-center">Waiting for teams to join...</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {room.currentView === "finale" && (
+                <div className="text-center space-y-8">
+                  <div>
+                    <div className="text-sm font-mono text-amber-300 tracking-widest">SESSION COMPLETE</div>
+                    <h2 className="text-5xl font-extrabold mt-2">TOP IT EXPLORERS</h2>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6 max-w-4xl mx-auto">
+                    {sortedTeams.slice(0, 3).map((t, i) => (
+                      <div key={t.id} className="glass-card rounded-3xl p-6 border-2 border-amber-400/40 space-y-2">
+                        <div className="text-4xl">{i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉"}</div>
+                        <div className="text-2xl font-extrabold">{t.name}</div>
+                        <div className="text-xl font-mono text-emerald-400 font-bold">{t.score || 0} pts</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="text-center text-xs font-mono text-slate-600">
+              UNDER THE HOOD • INFORMATION TECHNOLOGY ORIENTATION LIVE
+            </div>
+          </div>
+        );
+      }
+
+      // =======================================================================
+      // VIEW 3: STUDENT VIEW (Default — Zero Access to Host or Projector)
+      // =======================================================================
+      const stageCompleted = Boolean(myTeam?.completedStages?.[room.currentStage]);
+
+      return (
+        <div className="min-h-screen max-w-md mx-auto p-4 flex flex-col justify-between">
+          {/* Header */}
+          <div className="flex items-center justify-between py-2">
+            <div>
+              <div className="text-[10px] font-mono tracking-widest text-cyan-400">UNDER THE HOOD</div>
+              <div className="text-sm font-bold text-white">{myTeam ? myTeam.name : "IT Discovery Live"}</div>
+            </div>
+            {myTeam && (
+              <div className="px-3 py-1 rounded-full glass-card font-mono text-xs text-emerald-400 font-bold">
+                {myTeam.score || 0} PTS
+              </div>
+            )}
+          </div>
+
+          {/* Body */}
+          <div className="my-auto py-4">
+            {!myTeam ? (
+              <form onSubmit={handleJoinTeam} className="glass-card rounded-3xl p-6 space-y-5 border border-cyan-500/30">
+                <div>
+                  <span className="px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300 text-[10px] font-mono">
+                    WELCOME FUTURE ENGINEER
+                  </span>
+                  <h1 className="text-2xl font-extrabold mt-2">Enter Your Team Name</h1>
+                  <p className="text-xs text-slate-400 mt-1">
+                    You'll play 5 quick interactive challenges and discover what powers Information Technology.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={22}
+                    placeholder="e.g. Quantum Tigers"
+                    value={teamInput}
+                    onChange={(e) => setTeamInput(e.target.value)}
+                    className="flex-1 px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white focus:border-cyan-400 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.click();
+                      setTeamInput(RANDOM_NAMES[Math.floor(Math.random() * RANDOM_NAMES.length)]);
+                    }}
+                    className="px-3.5 rounded-xl bg-slate-800 border border-slate-700 text-lg"
+                    title="Random Name"
+                  >
+                    🎲
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950 font-extrabold tracking-wide active:scale-95"
+                >
+                  JOIN LIVE SESSION →
+                </button>
+              </form>
+            ) : room.currentView === "lobby" ? (
+              <div className="glass-card rounded-3xl p-8 text-center space-y-4 border border-cyan-500/30">
+                <div className="w-16 h-16 mx-auto rounded-full bg-cyan-500/15 border border-cyan-400/50 flex items-center justify-center text-3xl animate-pulse">
+                  📡
+                </div>
+                <h2 className="text-2xl font-extrabold">You're In, {myTeam.name}!</h2>
+                <p className="text-sm text-slate-400">
+                  Keep your eyes on the stage projector. Mission 1 will unlock automatically when the host starts.
+                </p>
+              </div>
+            ) : room.currentView === "finale" ? (
+              <div className="glass-card rounded-3xl p-6 space-y-5 border-2 border-emerald-400/40 text-center">
+                <div className="text-4xl">🎓</div>
+                <div>
+                  <div className="text-xs font-mono text-emerald-400">IT EXPLORER PASSPORT</div>
+                  <h2 className="text-2xl font-extrabold mt-1">{myTeam.name}</h2>
+                  <div className="text-3xl font-mono font-extrabold text-cyan-300 mt-2">{myTeam.score || 0} PTS</div>
+                </div>
+                <div className="space-y-2 text-left">
+                  {STAGES.map((s) => (
+                    <div key={s.num} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs">
+                      <span className="font-bold text-slate-200">{s.dept}</span>
+                      <span className="font-mono text-emerald-400">
+                        {myTeam.completedStages?.[s.num] ? `✓ +${myTeam.completedStages[s.num].points}` : "Explored"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : room.isLocked ? (
+              <XRayCard stage={currentStageObj} />
+            ) : stageCompleted ? (
+              <div className="glass-card rounded-3xl p-8 text-center space-y-4 border border-emerald-500/40">
+                <div className="text-5xl">✅</div>
+                <h2 className="text-2xl font-extrabold text-emerald-300">MISSION CLEARED!</h2>
+                <p className="text-sm text-slate-300">
+                  You earned <strong className="text-white">+{myTeam.completedStages[room.currentStage].points} pts</strong>.
+                  Look up at the projector — the X-Ray reveal will unlock shortly!
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className={`px-3 py-1 rounded-full text-[11px] font-mono border ${currentStageObj.badgeClass}`}>
+                    STAGE {currentStageObj.num} OF 5 • {currentStageObj.code}
+                  </span>
+                </div>
+                <div>
+                  <h2 className="text-2xl font-extrabold">{currentStageObj.title}</h2>
+                  <p className="text-xs text-slate-400 mt-1">{currentStageObj.shortTask}</p>
+                </div>
+
+                {room.currentStage === 1 && <Stage1IoT onComplete={(ms) => handleCompleteStage(1, ms)} />}
+                {room.currentStage === 2 && <Stage2UIUX onComplete={(ms) => handleCompleteStage(2, ms)} />}
+                {room.currentStage === 3 && <Stage3Cloud onComplete={(ms) => handleCompleteStage(3, ms)} />}
+                {room.currentStage === 4 && <Stage4Cyber onComplete={(ms) => handleCompleteStage(4, ms)} />}
+                {room.currentStage === 5 && <Stage5AI onComplete={(ms) => handleCompleteStage(5, ms)} />}
+              </div>
+            )}
+          </div>
+
+          <div className="text-center text-[10px] font-mono text-slate-600 py-2">
+            POWERED BY INFORMATION TECHNOLOGY
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
